@@ -1,0 +1,117 @@
+name: Build DQM4 Native APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh ninja-build cmake clang lld zlib1g-dev pkg-config
+          python3 -m pip install fonttools capstone lz4 zstandard
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Fetch Peanuts Native and DQM4 patches
+        run: |
+          mkdir source
+          cd source
+          git init
+          git remote add origin https://github.com/igawa6/peanuts-native.git
+          git fetch --depth=2 --no-tags origin \
+            refs/pull/1685/head:refs/heads/pr1685 \
+            refs/pull/1686/head:refs/heads/pr1686 \
+            refs/pull/1687/head:refs/heads/pr1687 \
+            refs/pull/1688/head:refs/heads/pr1688
+
+          git checkout -b dqm4-build pr1688^
+          test "$(git rev-parse --short=8 HEAD)" = "4ab47190"
+
+          git config user.name "DQM4 Build"
+          git config user.email "build@example.invalid"
+
+          for pr in pr1685 pr1686 pr1687 pr1688; do
+            if ! git cherry-pick "$pr"; then
+              conflicts="$(git diff --name-only --diff-filter=U)"
+              if [ "$conflicts" = "docs/agents/game-patches.md" ]; then
+                git checkout --ours -- "$conflicts"
+                git add "$conflicts"
+                GIT_EDITOR=true git cherry-pick --continue
+              else
+                git status
+                exit 1
+              fi
+            fi
+          done
+
+          test -f dm/games/01000F1021FB0000/game.tsv
+          git log -5 --oneline
+
+      - name: Build native Android packer
+        working-directory: source
+        run: |
+          zsh peanuts/scripts/ondevice-stage.sh "$RUNNER_TEMP/dqm4-stage"
+
+      - name: Compile standalone APK
+        working-directory: source/android/app
+        run: |
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          bash gradlew --no-daemon \
+            -PnxGames=01000F1021FB0000 \
+            -PnxApp=peanuts \
+            -PnxAppId=dqm4test \
+            "-PnxLabel=DQM4 Native Test" \
+            -PnxKits=bundled \
+            "-PnxPackStage=$RUNNER_TEMP/dqm4-stage/stage" \
+            apk
+
+      - name: Verify APK
+        run: |
+          mkdir output
+          APK="$(find source/android/app/out -name '*.apk' -print -quit)"
+          test -n "$APK"
+          cp "$APK" output/DQM4-Native-Test.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify output/DQM4-Native-Test.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging output/DQM4-Native-Test.apk | grep "package: name='dev.nxnative.android.dqm4test'"
+          sha256sum output/DQM4-Native-Test.apk
+
+      - name: Archive corresponding source
+        run: |
+          git -C source archive --format=tar.gz HEAD > DQM4-Native-Source.tar.gz
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DQM4-Native-Test
+          path: output/DQM4-Native-Test.apk
+
+      - name: Upload source
+        uses: actions/upload-artifact@v4
+        with:
+          name: DQM4-Native-Source
+          path: DQM4-Native-Source.tar.gz
