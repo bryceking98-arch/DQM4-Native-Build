@@ -28,10 +28,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-          
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
-        
+
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -40,36 +40,38 @@ jobs:
           sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
-      - name: Fetch Peanuts Native and DQM4 patches
+      - name: Fetch latest stable Peanuts Native
         run: |
           mkdir source
           cd source
           git init
           git remote add origin https://github.com/igawa6/peanuts-native.git
           git fetch --depth=2 --no-tags origin \
-            refs/pull/1685/head:refs/heads/pr1685 \
+            refs/tags/v0.2.2.1-1:refs/tags/v0.2.2.1-1 \
             refs/pull/1686/head:refs/heads/pr1686 \
             refs/pull/1687/head:refs/heads/pr1687 \
             refs/pull/1688/head:refs/heads/pr1688
-
-          git checkout -b dqm4-build pr1688^
-          test "$(git rev-parse --short=8 HEAD)" = "4ab47190"
-
+          git checkout -b dqm4-build refs/tags/v0.2.2.1-1
           git config user.name "DQM4 Build"
           git config user.email "build@example.invalid"
 
-          for pr in pr1685 pr1686 pr1687 pr1688; do
-            if ! git cherry-pick "$pr"; then
-              conflicts="$(git diff --name-only --diff-filter=U)"
-              if [ "$conflicts" = "docs/agents/game-patches.md" ]; then
-                git checkout --ours -- "$conflicts"
-                git add "$conflicts"
-                GIT_EDITOR=true git cherry-pick --continue
-              else
-                git status
-                exit 1
-              fi
+      - name: Apply remaining DQM4 patches
+        working-directory: source
+        run: |
+          for pr in pr1686 pr1687 pr1688; do
+            echo "Applying $pr"
+            patch="$RUNNER_TEMP/$pr.patch"
+
+            git diff --binary "$pr^" "$pr" -- dm/ \
+              ':(exclude)dm/games/README.md' > "$patch"
+
+            if git apply --reverse --check "$patch"; then
+              echo "$pr is already applied"
+              continue
             fi
+
+            git apply --3way --index "$patch"
+            git commit -m "Apply DQM4 $pr"
           done
 
           test -f dm/games/01000F1021FB0000/game.tsv
@@ -87,8 +89,8 @@ jobs:
           bash gradlew --no-daemon \
             -PnxGames=01000F1021FB0000 \
             -PnxApp=peanuts \
-            -PnxAppId=dqm4test \
-            "-PnxLabel=DQM4 Native Test" \
+            -PnxAppId=dqm4v022 \
+            "-PnxLabel=DQM4 Native 0.2.2.1" \
             -PnxKits=bundled \
             "-PnxPackStage=$RUNNER_TEMP/dqm4-stage/stage" \
             apk
@@ -98,10 +100,10 @@ jobs:
           mkdir output
           APK="$(find source/android/app/out -name '*.apk' -print -quit)"
           test -n "$APK"
-          cp "$APK" output/DQM4-Native-Test.apk
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify output/DQM4-Native-Test.apk
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging output/DQM4-Native-Test.apk | grep "package: name='dev.nxnative.android.dqm4test'"
-          sha256sum output/DQM4-Native-Test.apk
+          cp "$APK" output/DQM4-Native-0.2.2.1.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify output/DQM4-Native-0.2.2.1.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging output/DQM4-Native-0.2.2.1.apk | grep "package: name='dev.nxnative.android.dqm4v022'"
+          sha256sum output/DQM4-Native-0.2.2.1.apk
 
       - name: Archive corresponding source
         run: |
@@ -110,8 +112,8 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: DQM4-Native-Test
-          path: output/DQM4-Native-Test.apk
+          name: DQM4-Native-0.2.2.1
+          path: output/DQM4-Native-0.2.2.1.apk
 
       - name: Upload source
         uses: actions/upload-artifact@v4
